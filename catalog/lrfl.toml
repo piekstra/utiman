@@ -8,6 +8,10 @@ binary = "lrfl"
 repo = "https://github.com/piekstra/loxahatchee-river-fl-cli"
 description = "Loxahatchee River District: balance, charges, service status, and payment history. Guest-view reads; no login needed."
 
+# One login per profile: utiman passes `--profile <NAME>` once one is set with
+# `utiman profile set lrfl <NAME>`, and calls the CLI as before until then.
+profile-flag = "--profile"
+
 # One-time setup: reads are anonymous guest-view lookups by account number,
 # so there is no login — just save your account once. The account number is
 # non-secret (it's on your bill and in guest-view URLs), so utiman collects it

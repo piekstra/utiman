@@ -8,6 +8,10 @@ binary = "xfin"
 repo = "https://github.com/piekstra/xfinity-cli"
 description = "Xfinity: balance/due, autopay, plan/speed, data usage, statement history, and service outages."
 
+# One login per profile: utiman passes `--profile <NAME>` once one is set with
+# `utiman profile set xfin <NAME>`, and calls the CLI as before until then.
+profile-flag = "--profile"
+
 # xfin conforms to piekstra-cli/1, so self-update and auth-status use the
 # family defaults (`self-update`, `auth status --json` → `authenticated`).
 [install]

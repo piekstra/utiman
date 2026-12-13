@@ -107,6 +107,14 @@ async fn style_css() -> impl IntoResponse {
     )
 }
 
+/// `args` for the provider's CLI, with its profile. A `profiles.toml` that does not read
+/// stops only a CLI with profiles, rather than run it for whichever login it would pick.
+fn cli_args(m: &manifest::Manifest, args: &[String]) -> Result<Vec<String>, Box<Response>> {
+    crate::profiles::load()
+        .args(m, args)
+        .map_err(|e| Box::new(err(StatusCode::INTERNAL_SERVER_ERROR, e)))
+}
+
 fn find_provider(id: &str) -> Option<Provider> {
     load_providers().into_iter().find(|p| p.manifest.id == id)
 }
@@ -118,15 +126,28 @@ struct ProviderInfo {
     source: Source,
     detection: crate::detect::Detection,
     installing: bool,
+    /// The profile the CLI is called with, when the manifest has `profile-flag` and one
+    /// is set.
+    profile: Option<String>,
+    /// Why the CLI is not run: `profiles.toml` does not read. Only for a CLI with profiles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile_error: Option<String>,
 }
 
-async fn list_providers(State(app): State<Arc<App>>) -> Json<Value> {
+async fn list_providers(State(app): State<Arc<App>>) -> Response {
+    let profiles = crate::profiles::load();
     let mut out = Vec::new();
     for p in load_providers() {
         let detection = detect(&p.manifest.binary).await;
         let installing = app.tasks.running_for(&p.manifest.id);
+        let (profile, profile_error) = match profiles.of(&p.manifest) {
+            Ok(set) => (set.map(|(_, name)| name.to_string()), None),
+            Err(e) => (None, Some(e)),
+        };
         out.push(ProviderInfo {
-            manifest: p.manifest,
+            profile,
+            profile_error,
+            manifest: profiles.shown(p.manifest),
             source: p.source,
             detection,
             installing,
@@ -134,7 +155,7 @@ async fn list_providers(State(app): State<Arc<App>>) -> Json<Value> {
     }
     // `host.os` lets the frontend tailor OS-specific affordances (the
     // Open-in-Terminal login flow is macOS-only).
-    Json(json!({ "providers": out, "host": { "os": std::env::consts::OS } }))
+    Json(json!({ "providers": out, "host": { "os": std::env::consts::OS } })).into_response()
 }
 
 fn err(status: StatusCode, msg: impl Into<String>) -> Response {
@@ -157,14 +178,24 @@ async fn provider_summary(Path(id): Path<String>) -> Response {
         return Json(json!({ "state": "not-installed" })).into_response();
     };
 
-    let out = run_cli(&bin, &query.args, Duration::from_secs(DEFAULT_TIMEOUT_SECS)).await;
+    let profiles = crate::profiles::load();
+    let args = match profiles.args(m, &query.args) {
+        Ok(args) => args,
+        // The card shows it as any failed read.
+        Err(e) => {
+            return Json(json!({ "state": "error", "stderr": e, "timed_out": false }))
+                .into_response()
+        }
+    };
+    let out = run_cli(&bin, &args, Duration::from_secs(DEFAULT_TIMEOUT_SECS)).await;
     if !out.ok() {
         let hint = m
             .auth
             .as_ref()
             .filter(|a| a.required)
             .and_then(|a| a.login_command.clone())
-            .or_else(|| m.setup_command.clone());
+            .or_else(|| m.setup_command.clone())
+            .map(|cmd| profiles.command(m, &cmd));
         return Json(json!({
             "state": "error",
             "stderr": tail(&out.stderr, 2000),
@@ -294,12 +325,11 @@ async fn series_data(Path((id, sid)): Path<(String, String)>) -> Response {
             format!("{} is not installed", p.manifest.binary),
         );
     };
-    let out = run_cli(
-        &bin,
-        &series.args,
-        Duration::from_secs(DEFAULT_TIMEOUT_SECS),
-    )
-    .await;
+    let args = match cli_args(&p.manifest, &series.args) {
+        Ok(args) => args,
+        Err(r) => return *r,
+    };
+    let out = run_cli(&bin, &args, Duration::from_secs(DEFAULT_TIMEOUT_SECS)).await;
     if !out.ok() {
         return Json(json!({
             "ok": false,
@@ -357,6 +387,10 @@ async fn download_document(Path((id, docid)): Path<(String, String)>) -> Respons
     let mut args = doc.args.clone();
     args.push(doc.out_flag.clone());
     args.push(tmp.display().to_string());
+    let args = match cli_args(&p.manifest, &args) {
+        Ok(args) => args,
+        Err(r) => return *r,
+    };
     let out = run_cli(&bin, &args, Duration::from_secs(120)).await;
     let bytes = fs::read(&tmp);
     let _ = fs::remove_file(&tmp);
@@ -408,7 +442,11 @@ async fn run_operation(Path((id, opid)): Path<(String, String)>) -> Response {
             format!("{} is not installed", p.manifest.binary),
         );
     };
-    let out: RunOutcome = run_cli(&bin, &op.args, Duration::from_secs(DEFAULT_TIMEOUT_SECS)).await;
+    let args = match cli_args(&p.manifest, &op.args) {
+        Ok(args) => args,
+        Err(r) => return *r,
+    };
+    let out: RunOutcome = run_cli(&bin, &args, Duration::from_secs(DEFAULT_TIMEOUT_SECS)).await;
     Json(json!({
         "ok": out.ok(),
         "status": out.status,
@@ -442,6 +480,10 @@ async fn open_pay(Path(id): Path<String>) -> Response {
             StatusCode::CONFLICT,
             format!("{} is not installed", p.manifest.binary),
         );
+    };
+    let args = match cli_args(&p.manifest, &args) {
+        Ok(args) => args,
+        Err(r) => return *r,
     };
     let out = run_cli(&bin, &args, Duration::from_secs(DEFAULT_TIMEOUT_SECS)).await;
     Json(json!({
@@ -488,6 +530,10 @@ async fn run_setup(
     };
     let mut args = input.args.clone();
     args.push(value.to_string());
+    let args = match cli_args(&p.manifest, &args) {
+        Ok(args) => args,
+        Err(r) => return *r,
+    };
     let out = run_cli(&bin, &args, Duration::from_secs(DEFAULT_TIMEOUT_SECS)).await;
     Json(json!({
         "ok": out.ok(),
@@ -591,6 +637,10 @@ async fn auth_status(Path(id): Path<String>) -> Response {
     let Some(bin) = find_binary(&p.manifest.binary) else {
         return Json(json!({ "state": "unknown" })).into_response();
     };
+    let args = match cli_args(&p.manifest, &args) {
+        Ok(args) => args,
+        Err(r) => return *r,
+    };
     let out = run_cli(&bin, &args, Duration::from_secs(15)).await;
     if !out.ok() {
         return Json(json!({ "state": "unknown", "stderr": tail(&out.stderr, 500) }))
@@ -638,6 +688,11 @@ async fn login_terminal(Path(id): Path<String>) -> Response {
             format!("{id} has no login command"),
         );
     };
+    let profiles = crate::profiles::load();
+    if let Err(e) = profiles.of(&p.manifest) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    let cmd = profiles.command(&p.manifest, &cmd);
     if std::env::consts::OS != "macos" {
         return err(
             StatusCode::NOT_IMPLEMENTED,

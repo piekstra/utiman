@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::detect::find_binary;
 use crate::extract::extract_summary;
 use crate::manifest::Manifest;
+use crate::profiles::Profiles;
 use crate::runner::run_cli;
 
 #[derive(Debug)]
@@ -25,14 +26,23 @@ pub enum Summary {
     },
 }
 
-pub async fn summarize(manifest: &Manifest, timeout: Duration) -> Summary {
+pub async fn summarize(manifest: &Manifest, profiles: &Profiles, timeout: Duration) -> Summary {
     let Some(query) = &manifest.summary else {
         return Summary::NoQuery;
     };
     let Some(bin) = find_binary(&manifest.binary) else {
         return Summary::NotInstalled;
     };
-    let out = run_cli(&bin, &query.args, timeout).await;
+    let args = match profiles.args(manifest, &query.args) {
+        Ok(args) => args,
+        Err(stderr) => {
+            return Summary::Error {
+                stderr,
+                timed_out: false,
+            }
+        }
+    };
+    let out = run_cli(&bin, &args, timeout).await;
     if !out.ok() {
         return Summary::Error {
             stderr: out.stderr,

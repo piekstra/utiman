@@ -90,8 +90,38 @@ utiman --port 9000 --no-open  # serve only
 utiman list                   # providers + installed/version status
 utiman register acme.toml     # add a provider manifest
 utiman check                  # what's due, and how soon
+utiman profile set fpl home   # call fpl as its profile `home`
 utiman self-update            # upgrade utiman in place
 ```
+
+### Profiles
+
+A CLI that keeps one login per profile (fpl, xfin, lrfl and tojfl from their releases
+with profiles on) wants the profile named on every command that reads an account. Tell
+utiman which one to use:
+
+```sh
+fpl profiles list              # the CLI's own profiles
+utiman profile set fpl home    # from now on: fpl --profile home ...
+utiman profile list            # the profile set for each such provider
+utiman profile unset fpl       # back to calling fpl with no profile
+```
+
+Until a profile is set for a provider, utiman calls its CLI as before, so a CLI from
+before profiles keeps working. Set one once that CLI has profiles: without it, its
+commands stop and list the profiles. The names are kept in
+`~/.config/utiman/profiles.toml`, written whole and renamed into place under a lock; the
+sign-in commands the dashboard shows name the profile too. utiman passes the profile to
+every command of the CLI except the version, install and update ones.
+
+If `profiles.toml` does not read, utiman runs no CLI with profiles, rather than let it
+pick a login: their cards and `utiman check` show the error, and the other providers
+work as before. `utiman profile set` or `unset` keeps such a file as `profiles.toml.bak`
+(`.bak.1` and on when that is taken, never written over) and writes it anew. A file of
+a newer format (`version`), or one that cannot be read at all (permissions, a directory
+in its place), is reported as such and left alone. An entry for a
+provider that does not exist, or whose CLI has no profiles, is listed as stale by
+`utiman profile list`, and `utiman check` warns about it.
 
 ### Due-date checks & reminders
 

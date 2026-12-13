@@ -39,6 +39,8 @@ pub async fn run(within: i64, notify: bool, json: bool, anomalies: bool) -> Resu
         return run_anomalies(notify, json).await;
     }
     let providers = load_providers();
+    let profiles = crate::profiles::load();
+    warn_stale(&profiles, &providers);
     let timeout = Duration::from_secs(DEFAULT_TIMEOUT_SECS);
 
     let mut dues = Vec::new();
@@ -47,7 +49,7 @@ pub async fn run(within: i64, notify: bool, json: bool, anomalies: bool) -> Resu
         if p.manifest.summary.is_none() {
             continue;
         }
-        match summarize(&p.manifest, timeout).await {
+        match summarize(&p.manifest, &profiles, timeout).await {
             Summary::Ok { balance, due_date } => {
                 // Only report a positive balance; a $0 / credit line isn't "due".
                 let owes = balance.map(|b| b > 0.005).unwrap_or(false);
@@ -107,9 +109,12 @@ struct AnomalyHit {
 /// bill, using the same archived history the dashboard charts from. Exit 2 if
 /// anything is flagged (so cron can act), else 0.
 async fn run_anomalies(notify: bool, json: bool) -> Result<i32> {
+    let providers = load_providers();
+    let profiles = crate::profiles::load();
+    warn_stale(&profiles, &providers);
     let timeout = Duration::from_secs(DEFAULT_TIMEOUT_SECS);
     let mut hits = Vec::new();
-    for p in load_providers() {
+    for p in providers {
         let Some(bin) = find_binary(&p.manifest.binary) else {
             continue;
         };
@@ -119,7 +124,14 @@ async fn run_anomalies(notify: bool, json: bool) -> Result<i32> {
             .iter()
             .filter(|s| s.unit.as_deref() == Some("usd"))
         {
-            let out = run_cli(&bin, &series.args, timeout).await;
+            let args = match profiles.args(&p.manifest, &series.args) {
+                Ok(args) => args,
+                Err(e) => {
+                    eprintln!("utiman: {}: {e}", p.manifest.name);
+                    break;
+                }
+            };
+            let out = run_cli(&bin, &args, timeout).await;
             if !out.ok() {
                 continue;
             }
@@ -320,6 +332,17 @@ fn raise_notification(soon: &[&Due]) {
 
 fn applescript_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Once a run: an entry of `profiles.toml` that no provider uses, so a CLI is called with
+/// no profile while the file seems to give one.
+fn warn_stale(profiles: &crate::profiles::Profiles, providers: &[crate::manifest::Provider]) {
+    for (id, name, why) in profiles.stale(providers) {
+        eprintln!(
+            "utiman: warning: profiles.toml sets profile `{name}` for {id}, which is not used: {}",
+            why.said()
+        );
+    }
 }
 
 #[cfg(test)]
