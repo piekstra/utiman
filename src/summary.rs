@@ -33,7 +33,16 @@ pub async fn summarize(manifest: &Manifest, profiles: &Profiles, timeout: Durati
     let Some(bin) = find_binary(&manifest.binary) else {
         return Summary::NotInstalled;
     };
-    let out = run_cli(&bin, &profiles.args(manifest, &query.args), timeout).await;
+    let args = match profiles.args(manifest, &query.args) {
+        Ok(args) => args,
+        Err(stderr) => {
+            return Summary::Error {
+                stderr,
+                timed_out: false,
+            }
+        }
+    };
+    let out = run_cli(&bin, &args, timeout).await;
     if !out.ok() {
         return Summary::Error {
             stderr: out.stderr,

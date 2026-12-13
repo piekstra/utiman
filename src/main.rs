@@ -237,14 +237,24 @@ fn profile_cmd(action: ProfileAction) -> Result<()> {
             }
         }
         ProfileAction::List => {
-            let set = profiles::load()?;
+            let set = profiles::load();
+            if let Some(e) = set.error() {
+                anyhow::bail!("{e}");
+            }
             println!("PROVIDER | PROFILE");
             for p in providers
                 .iter()
                 .filter(|p| p.manifest.profile_flag.is_some())
             {
-                let name = set.of(&p.manifest).map_or("-", |(_, name)| name);
+                let name = set
+                    .of(&p.manifest)
+                    .ok()
+                    .flatten()
+                    .map_or("-", |(_, name)| name);
                 println!("{} | {name}", p.manifest.id);
+            }
+            for (id, name, why) in set.stale(&providers) {
+                println!("{id} | {name} (stale: {})", why.said());
             }
         }
     }
