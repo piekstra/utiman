@@ -141,6 +141,7 @@ fn an_unreadable_file_stops_only_the_clis_with_profiles() {
     let reason = v["errors"][0]["reason"].as_str().unwrap();
     assert!(reason.contains("profiles.toml does not read"), "{reason}");
     assert!(reason.contains("utiman profile set|unset"), "{reason}");
+    assert!(reason.contains("profiles.toml.bak"), "{reason}");
 
     let out = utiman(home.path(), &["profile", "list"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
@@ -317,4 +318,57 @@ fn the_dashboard_lists_every_provider_over_an_unreadable_file() {
     let (status, v) = server.call("GET", "/api/providers/acme/summary");
     assert_eq!((status, &v["state"]), (200, &Value::from("ok")), "{v}");
     assert_eq!(calls_of(home.path()), ["acme balance"]);
+}
+
+/// A file that cannot be read at all, unlike one that does not parse, is left alone by
+/// `set` and `unset`: there is nothing to keep, and it may be the owner's.
+#[test]
+fn a_path_that_cannot_be_read_is_left_alone() {
+    let home = home();
+    let path = home.path().join(".config/utiman/profiles.toml");
+    std::fs::create_dir(&path).unwrap();
+    for args in [
+        &["profile", "set", "fpl", "home"][..],
+        &["profile", "unset", "fpl"],
+    ] {
+        let out = utiman(home.path(), args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("cannot be read") && said.contains("left as it is"),
+            "{said}"
+        );
+    }
+    assert!(path.is_dir());
+    assert!(!home
+        .path()
+        .join(".config/utiman/profiles.toml.bak")
+        .exists());
+    let v = check(home.path());
+    assert!(
+        v["errors"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be read"),
+        "{v}"
+    );
+}
+
+/// A newer format is reported as newer, with no `set|unset` advice, and left alone.
+#[test]
+fn a_newer_file_is_reported_as_newer() {
+    let home = home();
+    let path = home.path().join(".config/utiman/profiles.toml");
+    std::fs::write(&path, "version = 2\n[profiles]\nfpl = \"home\"\n").unwrap();
+    let v = check(home.path());
+    let reason = v["errors"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("update utiman") && !reason.contains("set|unset"),
+        "{reason}"
+    );
+    let out = utiman(home.path(), &["profile", "set", "fpl", "work"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("version = 2"));
 }

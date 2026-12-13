@@ -40,19 +40,30 @@ fn first_version() -> u32 {
 enum Unread {
     /// Written by a newer utiman: left as it is.
     Newer(u32),
-    /// Damaged, or written by hand wrongly.
+    /// Not readable at all (permissions, a directory in its place): left as it is.
+    Unopened(std::io::Error),
+    /// Content that does not parse: damaged, or written by hand wrongly.
     Bad(anyhow::Error),
 }
 
-impl std::fmt::Display for Unread {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Unread {
+    /// What is said of `path`, with the way out each case has.
+    fn said(&self, path: &Path) -> String {
+        let shown = path.display();
         match self {
-            Unread::Newer(v) => write!(
-                f,
-                "it is of format version {v}, from a newer utiman than this one (version \
-                 {VERSION}); update utiman"
+            Unread::Newer(v) => format!(
+                "{shown} is of format version {v}, from a newer utiman than this one (version \
+                 {VERSION}), so utiman runs no CLI with profiles: update utiman"
             ),
-            Unread::Bad(e) => write!(f, "{e:#}"),
+            Unread::Unopened(e) => format!(
+                "{shown} cannot be read ({e}), so utiman runs no CLI with profiles: make it a file \
+                 utiman may read"
+            ),
+            Unread::Bad(e) => format!(
+                "{shown} does not read ({e:#}), so utiman runs no CLI with profiles: fix the \
+                 file, or `utiman profile set|unset` keeps it as {} and writes it anew",
+                backup_name(path).display()
+            ),
         }
     }
 }
@@ -101,11 +112,7 @@ fn read(path: &Path) -> std::result::Result<BTreeMap<String, String>, Unread> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => {
-            return Err(Unread::Bad(
-                anyhow::Error::new(e).context("it cannot be read"),
-            ))
-        }
+        Err(e) => return Err(Unread::Unopened(e)),
     };
     // The version first, so a newer format is not taken for a damaged one.
     let version = toml::from_str::<toml::Table>(&text)
@@ -138,19 +145,14 @@ fn backup_name(path: &Path) -> PathBuf {
 /// CLIs with profiles alone, which names the file and the way out.
 pub fn load() -> Profiles {
     let path = path();
-    let read = || -> Result<BTreeMap<String, String>> {
-        let _held = lock(&path, false)?;
-        read(&path).map_err(|e| anyhow::anyhow!("{e}"))
+    let set = match lock(&path, false) {
+        Ok(_held) => read(&path).map_err(|e| e.said(&path)),
+        Err(e) => Err(format!(
+            "{} cannot be locked ({e:#}), so utiman runs no CLI with profiles",
+            path.display()
+        )),
     };
-    Profiles {
-        set: read().map_err(|e| {
-            format!(
-                "{} does not read ({e:#}), so utiman runs no CLI with profiles: fix the file, \
-                 or `utiman profile set|unset` writes it anew",
-                path.display()
-            )
-        }),
-    }
+    Profiles { set }
 }
 
 /// Change the file under the lock. It is written whole to a file beside it, synced, and
@@ -163,14 +165,19 @@ fn change(f: impl FnOnce(&mut BTreeMap<String, String>) -> bool) -> Result<bool>
     let _held = lock(&path, true)?;
     let (mut profiles, fresh) = match read(&path) {
         Ok(profiles) => (profiles, false),
-        Err(e @ Unread::Newer(_)) => bail!("{} is left as it is: {e}", path.display()),
-        Err(e) => {
+        Err(e @ (Unread::Newer(_) | Unread::Unopened(_))) => {
+            bail!("{}; it is left as it is", e.said(&path))
+        }
+        Err(e @ Unread::Bad(_)) => {
             // Kept under a name never written over, for whoever wants what was in it.
             let kept = backup_name(&path);
             fs::rename(&path, &kept)
                 .with_context(|| format!("cannot keep {} as {}", path.display(), kept.display()))?;
+            let Unread::Bad(why) = e else {
+                unreachable!("matched above")
+            };
             eprintln!(
-                "utiman: {} does not read ({e}); it is kept as {}, and written anew",
+                "utiman: {} does not read ({why:#}); it is kept as {}, and written anew",
                 path.display(),
                 kept.display()
             );
