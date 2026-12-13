@@ -147,7 +147,28 @@ fn an_unreadable_file_stops_only_the_clis_with_profiles() {
 
     let out = utiman(home.path(), &["profile", "set", "fpl", "home"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("writing it anew"));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("kept as"),
+        "{out:?}"
+    );
+    let config = home.path().join(".config/utiman");
+    let kept = std::fs::read_to_string(config.join("profiles.toml.bak")).unwrap();
+    assert!(kept.contains("$(x)"), "{kept}");
+    let written = std::fs::read_to_string(config.join("profiles.toml")).unwrap();
+    assert!(written.starts_with("version = 1"), "{written}");
+    // An `unset` of an id that is not there writes nothing.
+    let before = std::fs::metadata(config.join("profiles.toml"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let out = utiman(home.path(), &["profile", "unset", "acme"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let after = std::fs::metadata(config.join("profiles.toml"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(before, after);
     check(home.path());
     assert_eq!(
         calls_of(home.path()),

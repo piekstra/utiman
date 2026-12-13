@@ -116,7 +116,9 @@ every command of the CLI except the version, install and update ones.
 
 If `profiles.toml` does not read, utiman runs no CLI with profiles, rather than let it
 pick a login: their cards and `utiman check` show the error, and the other providers
-work as before. `utiman profile set` or `unset` writes the file anew. An entry for a
+work as before. `utiman profile set` or `unset` keeps such a file as `profiles.toml.bak`
+(`.bak.1` and on when that is taken, never written over) and writes it anew. A file of
+a newer format (`version`) is reported as such and left alone. An entry for a
 provider that does not exist, or whose CLI has no profiles, is listed as stale by
 `utiman profile list`, and `utiman check` warns about it.
 

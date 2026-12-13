@@ -20,9 +20,41 @@ use crate::manifest::{Manifest, Provider};
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stored {
+    /// The file's format: a newer utiman's file is reported as newer, not as damaged.
+    #[serde(default = "first_version")]
+    version: u32,
     /// Provider id → the profile name its CLI is called with.
     #[serde(default)]
     profiles: BTreeMap<String, String>,
+}
+
+/// The format this utiman writes and reads.
+const VERSION: u32 = 1;
+
+fn first_version() -> u32 {
+    VERSION
+}
+
+/// Why the file does not read.
+#[derive(Debug)]
+enum Unread {
+    /// Written by a newer utiman: left as it is.
+    Newer(u32),
+    /// Damaged, or written by hand wrongly.
+    Bad(anyhow::Error),
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unread::Newer(v) => write!(
+                f,
+                "it is of format version {v}, from a newer utiman than this one (version \
+                 {VERSION}); update utiman"
+            ),
+            Unread::Bad(e) => write!(f, "{e:#}"),
+        }
+    }
 }
 
 /// The profiles set, or why the file does not read. An unreadable file stops only the
@@ -65,26 +97,50 @@ fn lock(path: &Path, exclusive: bool) -> Result<Option<File>> {
 }
 
 /// The names in the file; none when there is no file.
-fn read(path: &Path) -> Result<BTreeMap<String, String>> {
+fn read(path: &Path) -> std::result::Result<BTreeMap<String, String>, Unread> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => return Err(e).context("it cannot be read"),
+        Err(e) => {
+            return Err(Unread::Bad(
+                anyhow::Error::new(e).context("it cannot be read"),
+            ))
+        }
     };
-    let file: Stored = toml::from_str(&text).context("it is not valid")?;
+    // The version first, so a newer format is not taken for a damaged one.
+    let version = toml::from_str::<toml::Table>(&text)
+        .ok()
+        .and_then(|t| t.get("version").and_then(toml::Value::as_integer));
+    if let Some(v) = version.filter(|v| *v > i64::from(VERSION)) {
+        return Err(Unread::Newer(u32::try_from(v).unwrap_or(u32::MAX)));
+    }
+    let file: Stored = toml::from_str(&text)
+        .map_err(|e| Unread::Bad(anyhow::Error::new(e).context("it is not valid")))?;
     for name in file.profiles.values() {
-        check_name(name)?;
+        check_name(name).map_err(Unread::Bad)?;
     }
     Ok(file.profiles)
+}
+
+/// A name beside `path` that is not taken: `profiles.toml.bak`, then `.bak.1`, ...
+fn backup_name(path: &Path) -> PathBuf {
+    let first = path.with_extension("toml.bak");
+    if !first.exists() {
+        return first;
+    }
+    (1..)
+        .map(|n| path.with_extension(format!("toml.bak.{n}")))
+        .find(|p| !p.exists())
+        .expect("a free name")
 }
 
 /// The names set so far. Never fails: a file that does not read is an error for the
 /// CLIs with profiles alone, which names the file and the way out.
 pub fn load() -> Profiles {
     let path = path();
-    let read = || {
+    let read = || -> Result<BTreeMap<String, String>> {
         let _held = lock(&path, false)?;
-        read(&path)
+        read(&path).map_err(|e| anyhow::anyhow!("{e}"))
     };
     Profiles {
         set: read().map_err(|e| {
@@ -105,15 +161,30 @@ fn change(f: impl FnOnce(&mut BTreeMap<String, String>) -> bool) -> Result<bool>
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let _held = lock(&path, true)?;
-    let mut profiles = read(&path).unwrap_or_else(|e| {
-        eprintln!(
-            "utiman: {} does not read ({e:#}); writing it anew",
-            path.display()
-        );
-        BTreeMap::new()
-    });
+    let (mut profiles, fresh) = match read(&path) {
+        Ok(profiles) => (profiles, false),
+        Err(e @ Unread::Newer(_)) => bail!("{} is left as it is: {e}", path.display()),
+        Err(e) => {
+            // Kept under a name never written over, for whoever wants what was in it.
+            let kept = backup_name(&path);
+            fs::rename(&path, &kept)
+                .with_context(|| format!("cannot keep {} as {}", path.display(), kept.display()))?;
+            eprintln!(
+                "utiman: {} does not read ({e}); it is kept as {}, and written anew",
+                path.display(),
+                kept.display()
+            );
+            (BTreeMap::new(), true)
+        }
+    };
     let changed = f(&mut profiles);
-    let text = toml::to_string(&Stored { profiles })?;
+    if !changed && !fresh {
+        return Ok(false);
+    }
+    let text = toml::to_string(&Stored {
+        version: VERSION,
+        profiles,
+    })?;
     let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
     let written = (|| -> std::io::Result<()> {
         let mut file = File::create(&tmp)?;
@@ -382,6 +453,17 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_never_overwrites_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.toml");
+        assert_eq!(backup_name(&path), dir.path().join("profiles.toml.bak"));
+        std::fs::write(dir.path().join("profiles.toml.bak"), "").unwrap();
+        assert_eq!(backup_name(&path), dir.path().join("profiles.toml.bak.1"));
+        std::fs::write(dir.path().join("profiles.toml.bak.1"), "").unwrap();
+        assert_eq!(backup_name(&path), dir.path().join("profiles.toml.bak.2"));
+    }
+
+    #[test]
     fn a_file_with_a_bad_name_or_key_does_not_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("profiles.toml");
@@ -391,6 +473,11 @@ mod tests {
         assert!(read(&path).is_err());
         std::fs::write(&path, "").unwrap();
         assert!(read(&path).unwrap().is_empty());
+        // A newer format is reported as newer, not as damaged.
+        std::fs::write(&path, "version = 2\n[profiles]\nfpl = \"home\"\nnew = 1\n").unwrap();
+        assert!(matches!(read(&path), Err(Unread::Newer(2))));
+        std::fs::write(&path, "version = 1\n[profiles]\nfpl = \"home\"\n").unwrap();
+        assert_eq!(read(&path).unwrap()["fpl"], "home");
         assert!(read(&dir.path().join("none.toml")).unwrap().is_empty());
     }
 }
