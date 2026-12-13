@@ -39,6 +39,7 @@ pub async fn run(within: i64, notify: bool, json: bool, anomalies: bool) -> Resu
         return run_anomalies(notify, json).await;
     }
     let providers = load_providers();
+    let profiles = crate::profiles::load()?;
     let timeout = Duration::from_secs(DEFAULT_TIMEOUT_SECS);
 
     let mut dues = Vec::new();
@@ -47,7 +48,7 @@ pub async fn run(within: i64, notify: bool, json: bool, anomalies: bool) -> Resu
         if p.manifest.summary.is_none() {
             continue;
         }
-        match summarize(&p.manifest, timeout).await {
+        match summarize(&p.manifest, &profiles, timeout).await {
             Summary::Ok { balance, due_date } => {
                 // Only report a positive balance; a $0 / credit line isn't "due".
                 let owes = balance.map(|b| b > 0.005).unwrap_or(false);
@@ -107,6 +108,7 @@ struct AnomalyHit {
 /// bill, using the same archived history the dashboard charts from. Exit 2 if
 /// anything is flagged (so cron can act), else 0.
 async fn run_anomalies(notify: bool, json: bool) -> Result<i32> {
+    let profiles = crate::profiles::load()?;
     let timeout = Duration::from_secs(DEFAULT_TIMEOUT_SECS);
     let mut hits = Vec::new();
     for p in load_providers() {
@@ -119,7 +121,7 @@ async fn run_anomalies(notify: bool, json: bool) -> Result<i32> {
             .iter()
             .filter(|s| s.unit.as_deref() == Some("usd"))
         {
-            let out = run_cli(&bin, &series.args, timeout).await;
+            let out = run_cli(&bin, &profiles.args(&p.manifest, &series.args), timeout).await;
             if !out.ok() {
                 continue;
             }

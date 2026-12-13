@@ -26,6 +26,7 @@ shells out to provider binaries described by TOML manifests.
 | `src/anomaly.rs` | flags an unusually-high latest bill (>40% over the prior-periods median) |
 | `src/export.rs` | `/api/export`: bundles balances + series CSVs into a dependency-free store-only .zip |
 | `src/remind.rs` | `utiman remind`: daily launchd agent running `check --notify` (macOS) |
+| `src/profiles.rs` | `utiman profile`: the profile each provider's CLI is called with (`~/.config/utiman/profiles.toml`), passed with the manifest's `profile-flag` |
 | `src/dates.rs` | dependency-free date parsing (ISO/US dates + cycle labels like `Jun 2026` / `2026-06` via `parse_label`) + days-from-today math |
 | `src/server.rs` | axum routes, Host-header guard, API handlers |
 | `src/assets/` | embedded frontend (index.html / app.js / charts.js / style.css) |

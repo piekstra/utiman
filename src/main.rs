@@ -15,6 +15,7 @@ mod extract;
 mod install;
 mod manifest;
 mod pending;
+mod profiles;
 mod remind;
 mod runner;
 mod server;
@@ -71,11 +72,32 @@ enum Command {
     },
     /// Update utiman to the latest release from GitHub (like the CLIs it manages).
     SelfUpdate(pk_cli_selfupdate::SelfUpdateArgs),
+    /// Which profile of a provider's CLI utiman acts for, for a CLI with profiles
+    /// (fpl, xfin, lrfl, tojfl). Until one is set, utiman calls the CLI as before.
+    Profile {
+        #[command(subcommand)]
+        action: ProfileAction,
+    },
     /// Manage a daily bill reminder (a macOS launchd agent running `check --notify`).
     Remind {
         #[command(subcommand)]
         action: RemindAction,
     },
+}
+
+#[derive(Subcommand)]
+enum ProfileAction {
+    /// Call the provider's CLI with `--profile <NAME>` from now on.
+    Set {
+        /// The provider's id (`utiman list`).
+        provider: String,
+        /// The name of the CLI's profile (`<binary> profiles list`).
+        name: String,
+    },
+    /// Call the provider's CLI as its manifest says again, with no profile.
+    Unset { provider: String },
+    /// The profile set for each provider whose CLI has profiles.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -122,6 +144,7 @@ fn main() -> Result<()> {
                 std::process::exit(code);
             }
             Command::Remind { action } => remind_cmd(action),
+            Command::Profile { action } => profile_cmd(action),
             Command::SelfUpdate(_) => unreachable!("handled before the runtime"),
         }
     })
@@ -184,6 +207,47 @@ fn register(file: &PathBuf) -> Result<()> {
     let dest = dir.join(format!("{}.toml", m.id));
     std::fs::write(&dest, &text)?;
     println!("registered {} -> {}", m.id, dest.display());
+    Ok(())
+}
+
+fn profile_cmd(action: ProfileAction) -> Result<()> {
+    let providers = manifest::load_providers();
+    let find = |id: &str| {
+        providers
+            .iter()
+            .find(|p| p.manifest.id == id)
+            .map(|p| &p.manifest)
+            .with_context(|| format!("no provider {id} (see `utiman list`)"))
+    };
+    match action {
+        ProfileAction::Set { provider, name } => {
+            let m = find(&provider)?;
+            profiles::set(m, &name)?;
+            let flag = m.profile_flag.as_deref().unwrap_or_default();
+            println!(
+                "{provider}: utiman now calls `{} {flag} {name} ...`.",
+                m.binary
+            );
+        }
+        ProfileAction::Unset { provider } => {
+            if profiles::unset(&provider)? {
+                println!("{provider}: utiman calls the CLI with no profile again.");
+            } else {
+                println!("{provider}: no profile was set.");
+            }
+        }
+        ProfileAction::List => {
+            let set = profiles::load()?;
+            println!("PROVIDER | PROFILE");
+            for p in providers
+                .iter()
+                .filter(|p| p.manifest.profile_flag.is_some())
+            {
+                let name = set.of(&p.manifest).map_or("-", |(_, name)| name);
+                println!("{} | {name}", p.manifest.id);
+            }
+        }
+    }
     Ok(())
 }
 

@@ -22,6 +22,9 @@ binary = "acmew"                     # command looked up on PATH (never a path)
 repo = "https://github.com/you/acme-water-cli"
 description = "Acme municipal water portal: balance, usage, bills."
 
+# Optional: the CLI keeps a login per profile (see `utiman profile set`).
+profile-flag = "--profile"
+
 # Optional non-secret one-time setup, shown as a hint in the UI.
 setup-command = "acmew config set-account <your-account>"
 
@@ -101,6 +104,7 @@ args = ["history", "--json"]
 | `repo` | yes | Source repository URL, linked from the catalog |
 | `description` | no | One-liner for the catalog |
 | `setup-command` | no | Non-secret setup hint (e.g. saving an account number) |
+| `profile-flag` | no | The long flag by which the CLI is told which login to act for, e.g. `"--profile"`. Once the user sets a profile for this provider (`utiman profile set <id> <name>`), utiman passes `<flag> <name>` before the arguments of every command but the version, install and update ones, and puts it into the `login-command` and `setup-command` shown. Until then the CLI is called as before |
 
 ### `[install]`
 

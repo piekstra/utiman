@@ -8,6 +8,10 @@ binary = "tojfl"
 repo = "https://github.com/piekstra/town-of-jupiter-fl-cli"
 description = "Town of Jupiter utility billing portal: account summary, billing and usage history, transactions."
 
+# One login per profile: utiman passes `--profile <NAME>` once one is set with
+# `utiman profile set tojfl <NAME>`, and calls the CLI as before until then.
+profile-flag = "--profile"
+
 # tojfl conforms to piekstra-cli/1 (family `pk-cli-selfupdate` — installs
 # without prompting — and `auth status --json` → `authenticated`), so
 # self-update and auth-status use the family defaults.

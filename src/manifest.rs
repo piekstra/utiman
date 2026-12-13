@@ -36,6 +36,12 @@ pub struct Manifest {
     pub repo: String,
     #[serde(default)]
     pub description: Option<String>,
+    /// The flag by which the CLI is told which of its logins to act for, e.g.
+    /// `--profile`. Set, utiman passes it with the profile set for this provider
+    /// (`utiman profile set`) before the arguments of every command it runs but the
+    /// version, install and update ones; until one is set it calls the CLI as before.
+    #[serde(default)]
+    pub profile_flag: Option<String>,
     /// One-time, non-secret setup the user runs in their own terminal
     /// (e.g. saving a default account number). Display-only hint; for a
     /// value utiman can collect and apply itself, use `[[setup]]`.
@@ -305,6 +311,12 @@ fn validate(m: &Manifest) -> Result<()> {
             "binary must be a bare command name, not a path (got {:?})",
             m.binary
         );
+    }
+    if let Some(flag) = &m.profile_flag {
+        let name = flag.strip_prefix("--").unwrap_or("");
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+            bail!("profile-flag must be a long flag such as \"--profile\" (got {flag:?})");
+        }
     }
     if let Some(q) = &m.summary {
         if !matches!(q.format.as_str(), "json" | "text") {
